@@ -32,8 +32,9 @@ export interface Totals {
   refunds: number;
   spend: number;
   tokenCost: number;
+  toolCost: number;
   adjustments: number;
-  /** revenue - refunds - spend - tokenCost + adjustments */
+  /** revenue - refunds - spend - tokenCost - toolCost + adjustments */
   margin: number;
 }
 
@@ -56,28 +57,40 @@ export async function ledgerTotals(db: DB, agentId: string, range?: { start: Dat
     refunds: by.refund ?? 0,
     spend: by.spend ?? 0,
     tokenCost: by.token_cost ?? 0,
+    toolCost: by.tool_cost ?? 0,
     adjustments: by.adjustment ?? 0,
   };
-  return { ...t, margin: t.revenue - t.refunds - t.spend - t.tokenCost + t.adjustments };
+  return { ...t, margin: t.revenue - t.refunds - t.spend - t.tokenCost - t.toolCost + t.adjustments };
 }
 
 export interface BudgetStatus {
   week: { start: Date; end: Date };
+  /** Compute budget: model tokens + metered tools. */
   token: { budget: number; used: number; left: number };
-  spend: { budget: number; used: number; left: number };
+  /** `pending` = spend requests awaiting approval; they are reserved and reduce `left`. */
+  spend: { budget: number; used: number; pending: number; left: number };
 }
 
 /** All values in micro-dollars. */
 export async function budgetStatus(db: DB, cfg: AgentConfig, now: Date, tz: string): Promise<BudgetStatus> {
   const week = weekRange(now, tz);
-  const t = await ledgerTotals(db, cfg.id, week);
+  const [t, pending] = await Promise.all([ledgerTotals(db, cfg.id, week), pendingSpendMicros(db, cfg.id)]);
   const tokenBudget = usdToMicros(cfg.weeklyTokenBudgetUsd);
   const spendBudget = usdToMicros(cfg.weeklySpendBudgetUsd);
+  const computeUsed = t.tokenCost + t.toolCost;
   return {
     week,
-    token: { budget: tokenBudget, used: t.tokenCost, left: tokenBudget - t.tokenCost },
-    spend: { budget: spendBudget, used: t.spend, left: spendBudget - t.spend },
+    token: { budget: tokenBudget, used: computeUsed, left: tokenBudget - computeUsed },
+    spend: { budget: spendBudget, used: t.spend, pending, left: spendBudget - t.spend - pending },
   };
+}
+
+export async function pendingSpendMicros(db: DB, agentId: string): Promise<number> {
+  const [r] = await db
+    .select({ total: sql<string>`coalesce(sum(${schema.approvals.amountMicros}), 0)` })
+    .from(schema.approvals)
+    .where(and(eq(schema.approvals.agentId, agentId), eq(schema.approvals.kind, "spend"), eq(schema.approvals.status, "pending")));
+  return Number(r?.total ?? 0);
 }
 
 export async function openReminders(db: DB, agentId: string) {

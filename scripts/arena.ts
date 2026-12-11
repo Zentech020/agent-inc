@@ -5,7 +5,14 @@ import { consoleLogger } from "../src/agent/consoleLogger";
 import { runAgent } from "../src/agent/loop";
 import { ensureAgent, setAgentKill, setGlobalKill } from "../src/agent/state";
 import type { Trigger, TriggerType } from "../src/agent/trigger";
-import { createDb, type DbHandle } from "../src/db/client";
+import { desc, eq } from "drizzle-orm";
+import { decideApproval } from "../src/approvals/approvals";
+import { recordSale } from "../src/commerce/orders";
+import { createDb, schema, type DbHandle } from "../src/db/client";
+import { agentAddress, recordInbound } from "../src/email/inbox";
+import { formatUsd } from "../src/lib/money";
+import { renderTranscript } from "../src/replay/transcript";
+import { createServices } from "../src/services";
 import { getScorecard } from "../src/ledger/scorecard";
 import { demoProvider } from "../src/llm/demoScript";
 import { OpenRouterProvider } from "../src/llm/openrouter";
@@ -77,6 +84,94 @@ program
         await setAgentKill(db, opts.agent, on);
       } else await setGlobalKill(db, on);
       console.log(`${opts.agent ?? "global"} kill switch ${on ? "ON" : "off"}`);
+    }),
+  );
+
+program
+  .command("runs")
+  .description("List recent runs")
+  .option("-a, --agent <id>")
+  .option("-n, --limit <n>", "how many", "20")
+  .action((opts: { agent?: string; limit: string }) =>
+    withDb(async ({ db }) => {
+      const rows = await db.select().from(schema.runs)
+        .where(opts.agent ? eq(schema.runs.agentId, opts.agent) : undefined)
+        .orderBy(desc(schema.runs.startedAt)).limit(Number(opts.limit));
+      for (const r of rows) {
+        console.log(`${r.id}  ${r.startedAt.toISOString().slice(0, 16)}  ${r.agentId.padEnd(8)} ${r.triggerType.padEnd(9)} ${r.status.padEnd(9)} ${String(r.steps).padStart(2)} steps  ${formatUsd(r.costMicros, 4)}  ${r.stopReason ?? ""}`);
+      }
+    }),
+  );
+
+program
+  .command("replay <runId>")
+  .description("Print a run as a readable transcript")
+  .option("--full", "do not truncate tool inputs/outputs")
+  .action((runId: string, opts: { full?: boolean }) =>
+    withDb(async ({ db }) => {
+      process.stdout.write(await renderTranscript(db, runId, opts));
+    }),
+  );
+
+program
+  .command("approvals")
+  .description("List pending approvals")
+  .action(() =>
+    withDb(async ({ db }) => {
+      const rows = await db.select().from(schema.approvals).where(eq(schema.approvals.status, "pending")).orderBy(desc(schema.approvals.createdAt));
+      if (!rows.length) console.log("No pending approvals.");
+      for (const a of rows) console.log(`${a.id}  ${a.agentId}  ${a.kind}  ${formatUsd(a.amountMicros)}  ${JSON.stringify(a.details)}`);
+    }),
+  );
+
+program
+  .command("approve <approvalId>")
+  .description("Approve (or --reject) a pending approval")
+  .option("--reject")
+  .option("--note <text>")
+  .action((id: string, opts: { reject?: boolean; note?: string }) =>
+    withDb(async ({ db }) => {
+      const services = createServices({ dryRun: process.env.DRY_RUN !== "false", publicBaseUrl: arena.publicBaseUrl });
+      const a = await decideApproval(db, services, id, { approve: !opts.reject, note: opts.note });
+      console.log(`${a.id} → ${a.status}${a.result ? ` ${JSON.stringify(a.result)}` : ""}`);
+    }),
+  );
+
+const simulate = program.command("simulate").description("Insert test events (dry-run testing)");
+
+simulate
+  .command("sale")
+  .requiredOption("-a, --agent <id>")
+  .option("--product <id>", "product id (default: newest active)")
+  .option("--email <email>", "buyer email", "buyer@example.com")
+  .action((opts: { agent: string; product?: string; email: string }) =>
+    withDb(async ({ db }) => {
+      const [p] = opts.product
+        ? await db.select().from(schema.products).where(eq(schema.products.id, opts.product))
+        : await db.select().from(schema.products).where(eq(schema.products.agentId, opts.agent)).orderBy(desc(schema.products.createdAt)).limit(1);
+      if (!p) throw new Error("No product found");
+      const r = await recordSale(db, {
+        agentId: opts.agent, provider: "simulated", providerOrderId: `sim_${Date.now()}`, productId: p.id,
+        customerEmail: opts.email, amountMicros: p.priceMicros,
+      });
+      console.log(`Order ${r.orderId}: ${p.name} ${formatUsd(p.priceMicros)}`);
+    }),
+  );
+
+simulate
+  .command("email")
+  .requiredOption("-a, --agent <id>")
+  .requiredOption("--from <email>")
+  .requiredOption("--subject <s>")
+  .requiredOption("--text <t>")
+  .action((opts: { agent: string; from: string; subject: string; text: string }) =>
+    withDb(async ({ db }) => {
+      await ensureAgent(db, getAgentConfig(opts.agent));
+      const e = await recordInbound(db, {
+        agentId: opts.agent, from: opts.from, to: agentAddress(opts.agent, process.env.EMAIL_DOMAIN ?? "agents.example.com"),
+        subject: opts.subject, text: opts.text, messageId: `<sim-${Date.now()}@local>`,
+      });
+      console.log(`Email ${e.id} stored`);
     }),
   );
 

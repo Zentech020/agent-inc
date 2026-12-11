@@ -62,9 +62,34 @@ export function sanitizeRun(msgs: ChatMessage[]): ChatMessage[] {
   return out;
 }
 
-function shrinkForWindow(m: ChatMessage): ChatMessage {
+const OLD_ARG_STRING_MAX_CHARS = 400;
+
+/** Shorten long strings inside tool-call arguments while keeping them valid JSON. */
+function shrinkArgs(args: string): string {
+  if (args.length <= OLD_ARG_STRING_MAX_CHARS) return args;
+  try {
+    const walk = (v: unknown): unknown =>
+      typeof v === "string" ? truncate(v, OLD_ARG_STRING_MAX_CHARS)
+      : Array.isArray(v) ? v.map(walk)
+      : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)]))
+      : v;
+    return JSON.stringify(walk(JSON.parse(args)));
+  } catch {
+    return "{}";
+  }
+}
+
+export function shrinkForWindow(m: ChatMessage): ChatMessage {
   if (m.role === "tool" && typeof m.content === "string") {
     return { ...m, content: truncate(m.content, OLD_TOOL_OUTPUT_MAX_CHARS) };
+  }
+  if (m.role === "assistant" && m.tool_calls?.length) {
+    return {
+      ...m,
+      tool_calls: m.tool_calls.map((tc) =>
+        tc.type === "function" ? { ...tc, function: { ...tc.function, arguments: shrinkArgs(tc.function.arguments) } } : tc,
+      ),
+    };
   }
   return m;
 }
@@ -129,9 +154,9 @@ export function buildTriggerMessage(opts: {
     describeTrigger(opts.trigger),
   ];
   if (opts.trigger.payload && Object.keys(opts.trigger.payload).length) {
-    parts.push("```json\n" + JSON.stringify(opts.trigger.payload, null, 2) + "\n```");
+    parts.push("```json\n" + JSON.stringify(opts.trigger.payload) + "\n```");
   }
-  parts.push("# Scorecard (USD, from the arena ledger)", "```json\n" + JSON.stringify(opts.scorecard, null, 2) + "\n```");
+  parts.push("# Scorecard (USD, from the arena ledger)", "```json\n" + JSON.stringify(opts.scorecard) + "\n```");
   if (opts.summaries.length) {
     parts.push(
       "# Your recent run summaries (newest first)",

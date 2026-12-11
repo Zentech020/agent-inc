@@ -1,6 +1,8 @@
 import {
-  bigint, bigserial, boolean, index, integer, jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid,
+  bigint, bigserial, boolean, customType, index, integer, jsonb, pgTable, primaryKey, text, timestamp, uniqueIndex, uuid,
 } from "drizzle-orm/pg-core";
+
+const bytea = customType<{ data: Uint8Array; driverData: Uint8Array }>({ dataType: () => "bytea" });
 
 /** Money is stored as integer micro-dollars (1 USD = 1_000_000). */
 const micros = (name: string) => bigint(name, { mode: "number" });
@@ -122,7 +124,8 @@ export const memoryRevisions = pgTable("memory_revisions", {
   createdAt: ts("created_at").notNull().defaultNow(),
 });
 
-export type LedgerType = "sale" | "refund" | "spend" | "token_cost" | "adjustment";
+/** token_cost = model usage; tool_cost = metered tool usage (e.g. search). Both count against the weekly token budget. */
+export type LedgerType = "sale" | "refund" | "spend" | "token_cost" | "tool_cost" | "adjustment";
 
 /**
  * The single source of truth for money. Amounts are positive; `type` gives the direction
@@ -173,4 +176,150 @@ export const logNotes = pgTable(
     createdAt: ts("created_at").notNull().defaultNow(),
   },
   (t) => [index("log_notes_agent_idx").on(t.agentId, t.createdAt)],
+);
+
+export type ProductStatus = "active" | "archived";
+
+export const products = pgTable(
+  "products",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    agentId: text("agent_id").notNull().references(() => agents.id),
+    name: text("name").notNull(),
+    description: text("description").notNull(),
+    priceMicros: micros("price_micros").notNull(),
+    status: text("status").$type<ProductStatus>().notNull().default("active"),
+    fileId: uuid("file_id"),
+    /** Commerce-provider references (Lemon Squeezy ids, or mock ids in dry-run). */
+    provider: text("provider").notNull(),
+    providerRef: jsonb("provider_ref").$type<Record<string, string>>().notNull().default({}),
+    checkoutUrl: text("checkout_url"),
+    createdAt: ts("created_at").notNull().defaultNow(),
+    updatedAt: ts("updated_at").notNull().defaultNow(),
+  },
+  (t) => [index("products_agent_idx").on(t.agentId, t.status)],
+);
+
+export const productFiles = pgTable("product_files", {
+  id: uuid("id").primaryKey().defaultRandom(),
+  agentId: text("agent_id").notNull().references(() => agents.id),
+  productId: uuid("product_id"),
+  filename: text("filename").notNull(),
+  format: text("format").$type<"md" | "pdf" | "zip">().notNull(),
+  contentType: text("content_type").notNull(),
+  sizeBytes: integer("size_bytes").notNull(),
+  bytes: bytea("bytes").notNull(),
+  /** The markdown the agent wrote (one or more files), kept for the public record. */
+  source: jsonb("source").$type<{ name: string; content: string }[]>().notNull(),
+  createdAt: ts("created_at").notNull().defaultNow(),
+});
+
+/** Structured shop landing content, rendered by the web app at /shop/[agentId]. */
+export const shopPages = pgTable("shop_pages", {
+  agentId: text("agent_id").primaryKey().references(() => agents.id),
+  content: jsonb("content").notNull(),
+  updatedAt: ts("updated_at").notNull().defaultNow(),
+});
+
+export const shopPageRevisions = pgTable("shop_page_revisions", {
+  id: bigserial("id", { mode: "number" }).primaryKey(),
+  agentId: text("agent_id").notNull(),
+  content: jsonb("content").notNull(),
+  runId: uuid("run_id"),
+  createdAt: ts("created_at").notNull().defaultNow(),
+});
+
+export const orders = pgTable(
+  "orders",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    agentId: text("agent_id").notNull().references(() => agents.id),
+    provider: text("provider").notNull(),
+    providerOrderId: text("provider_order_id").notNull(),
+    productId: uuid("product_id"),
+    customerEmail: text("customer_email"),
+    amountMicros: micros("amount_micros").notNull(),
+    refundedMicros: micros("refunded_micros").notNull().default(0),
+    createdAt: ts("created_at").notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex("orders_provider_order_uq").on(t.provider, t.providerOrderId), index("orders_agent_idx").on(t.agentId)],
+);
+
+export type ApprovalKind = "spend" | "refund";
+export type ApprovalStatus = "pending" | "auto_approved" | "approved" | "rejected" | "failed";
+
+export const approvals = pgTable(
+  "approvals",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    agentId: text("agent_id").notNull().references(() => agents.id),
+    runId: uuid("run_id"),
+    kind: text("kind").$type<ApprovalKind>().notNull(),
+    amountMicros: micros("amount_micros").notNull(),
+    /** spend: { vendor, reason }; refund: { orderId, reason } */
+    details: jsonb("details").$type<Record<string, unknown>>().notNull(),
+    status: text("status").$type<ApprovalStatus>().notNull(),
+    decisionNote: text("decision_note"),
+    result: jsonb("result"),
+    createdAt: ts("created_at").notNull().defaultNow(),
+    decidedAt: ts("decided_at"),
+  },
+  (t) => [index("approvals_status_idx").on(t.status, t.createdAt), index("approvals_agent_idx").on(t.agentId)],
+);
+
+export type EmailStatus = "received" | "sent" | "mocked" | "failed";
+
+export const emails = pgTable(
+  "emails",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    agentId: text("agent_id").notNull().references(() => agents.id),
+    direction: text("direction").$type<"in" | "out">().notNull(),
+    fromAddr: text("from_addr").notNull(),
+    toAddr: text("to_addr").notNull(),
+    subject: text("subject").notNull(),
+    text: text("text").notNull(),
+    messageId: text("message_id"),
+    inReplyTo: text("in_reply_to"),
+    status: text("status").$type<EmailStatus>().notNull(),
+    readAt: ts("read_at"),
+    createdAt: ts("created_at").notNull().defaultNow(),
+  },
+  (t) => [index("emails_agent_idx").on(t.agentId, t.createdAt)],
+);
+
+export const postDrafts = pgTable(
+  "post_drafts",
+  {
+    id: uuid("id").primaryKey().defaultRandom(),
+    agentId: text("agent_id").notNull().references(() => agents.id),
+    runId: uuid("run_id"),
+    /** One element = single tweet; several = thread. */
+    parts: jsonb("parts").$type<string[]>().notNull(),
+    note: text("note"),
+    status: text("status").$type<"pending" | "approved" | "rejected">().notNull().default("pending"),
+    editedParts: jsonb("edited_parts").$type<string[]>(),
+    createdAt: ts("created_at").notNull().defaultNow(),
+    decidedAt: ts("decided_at"),
+  },
+  (t) => [index("post_drafts_status_idx").on(t.status, t.createdAt)],
+);
+
+/** Every external side effect (real or mocked in dry-run), for audit and the public record. */
+export const sideEffects = pgTable(
+  "side_effects",
+  {
+    id: bigserial("id", { mode: "number" }).primaryKey(),
+    agentId: text("agent_id"),
+    runId: uuid("run_id"),
+    service: text("service").notNull(),
+    action: text("action").notNull(),
+    dryRun: boolean("dry_run").notNull(),
+    ok: boolean("ok").notNull(),
+    payload: jsonb("payload"),
+    result: jsonb("result"),
+    error: text("error"),
+    createdAt: ts("created_at").notNull().defaultNow(),
+  },
+  (t) => [index("side_effects_agent_idx").on(t.agentId, t.createdAt)],
 );

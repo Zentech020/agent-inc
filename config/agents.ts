@@ -7,8 +7,26 @@ import type { AgentConfigInput } from "../src/config/schema";
  */
 export const arena = {
   timezone: "Europe/Amsterdam",
-  /** Public base URL, used in prompts (e.g. shop link). */
+  /** Public base URL, used in prompts (e.g. shop link). Overridden by PUBLIC_BASE_URL. */
   publicBaseUrl: "http://localhost:3000",
+  /** Guardrails enforced in code. All amounts USD. */
+  policy: {
+    /** request_spend below this is auto-approved (if within the weekly spend budget). */
+    autoApproveSpendBelowUsd: 5,
+    /** refund up to and including this is executed automatically. */
+    autoRefundUpToUsd: 10,
+    /** email_send limits (rolling 24 hours). */
+    emailsPerDay: 10,
+    emailsPerRecipientPerDay: 3,
+    /** set_reminder limits. */
+    reminderMinLeadMinutes: 30,
+    reminderMaxDays: 30,
+    maxPendingReminders: 10,
+    /** product limits. */
+    productMinPriceUsd: 1,
+    productMaxPriceUsd: 500,
+    maxActiveProducts: 20,
+  },
 };
 
 export const agents: AgentConfigInput[] = [

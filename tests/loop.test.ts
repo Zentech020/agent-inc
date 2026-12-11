@@ -1,6 +1,6 @@
 import { eq } from "drizzle-orm";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { buildHistoryWindow, sanitizeRun } from "../src/agent/context";
+import { buildHistoryWindow, sanitizeRun, shrinkForWindow } from "../src/agent/context";
 import { runAgent } from "../src/agent/loop";
 import { ensureAgent, readMemory, setAgentKill, setGlobalKill } from "../src/agent/state";
 import { schema, type DbHandle } from "../src/db/client";
@@ -167,6 +167,17 @@ describe("history window", () => {
     expect(window[0]!.role).toBe("user");
     const texts = window.filter((m) => m.role === "assistant").map((m) => String(m.content).slice(0, 5));
     expect(texts).toEqual(["run 4"]);
+  });
+
+  it("shortens long tool-call arguments from earlier runs, keeping valid JSON", () => {
+    const long = "x".repeat(5000);
+    const m = shrinkForWindow({
+      role: "assistant", content: null,
+      tool_calls: [{ id: "a", type: "function", function: { name: "product_create", arguments: JSON.stringify({ name: "P", file: { files: [{ content: long }] } }) } }],
+    }) as { tool_calls: { function: { arguments: string } }[] };
+    const args = m.tool_calls[0]!.function.arguments;
+    expect(args.length).toBeLessThan(600);
+    expect(JSON.parse(args).name).toBe("P");
   });
 
   it("sanitizeRun drops an unfinished tool-call tail", () => {

@@ -1,5 +1,5 @@
 import { eq } from "drizzle-orm";
-import { arena as arenaConfig, getAgentConfig } from "../config";
+import { arena as arenaConfig, getAgentConfig, type ArenaPolicy } from "../config";
 import type { AgentConfig } from "../config/schema";
 import { schema, type DB } from "../db/client";
 import type { RunStatus } from "../db/schema";
@@ -7,8 +7,10 @@ import { budgetStatus, recordLedger } from "../ledger/ledger";
 import { getScorecard } from "../ledger/scorecard";
 import { systemClock, type Clock } from "../lib/clock";
 import { microsToUsd, usdToMicros } from "../lib/money";
+import { redactSecrets, redactValue } from "../lib/redact";
 import { estimateTokens, truncate } from "../lib/tokens";
 import type { ChatMessage, ModelProvider } from "../llm/types";
+import { createServices, type Services } from "../services";
 import { createDefaultRegistry } from "../tools";
 import type { ToolRegistry } from "../tools/registry";
 import type { ToolContext } from "../tools/types";
@@ -27,8 +29,11 @@ export interface RunDeps {
   clock?: Clock;
   logger?: RunLogger;
   registry?: ToolRegistry;
-  /** Override config (tests). */
+  /** External services. Default: createServices({ dryRun }). */
+  services?: Services;
+  /** Override config and policy (tests). */
   config?: AgentConfig;
+  policy?: ArenaPolicy;
   tz?: string;
   publicBaseUrl?: string;
 }
@@ -49,7 +54,9 @@ export async function runAgent(agentId: string, trigger: Trigger, deps: RunDeps)
   const log = deps.logger ?? silentLogger;
   const registry = deps.registry ?? createDefaultRegistry();
   const tz = deps.tz ?? arenaConfig.timezone;
-  const shopUrl = `${deps.publicBaseUrl ?? arenaConfig.publicBaseUrl}/shop/${cfg.id}`;
+  const publicBaseUrl = deps.publicBaseUrl ?? arenaConfig.publicBaseUrl;
+  const shopUrl = `${publicBaseUrl}/shop/${cfg.id}`;
+  const services = deps.services ?? createServices({ dryRun: deps.dryRun, publicBaseUrl });
 
   await ensureAgent(db, cfg);
 
@@ -109,6 +116,10 @@ export async function runAgent(agentId: string, trigger: Trigger, deps: RunDeps)
     clock,
     dryRun: deps.dryRun,
     tz,
+    services,
+    shopUrl,
+    policy: deps.policy ?? arenaConfig.policy,
+    isKilled: async () => (await killState(db, cfg.id)).killed,
     endRun(summary) {
       state.ended = true;
       state.summary = summary;
@@ -126,7 +137,7 @@ export async function runAgent(agentId: string, trigger: Trigger, deps: RunDeps)
       getScorecard(db, cfg, clock.now(), tz),
       recentRunSummaries(db, cfg.id, runId),
     ]);
-    const triggerMsg = buildTriggerMessage({ trigger, now: clock.now(), tz, scorecard, summaries, maxSteps: cfg.limits.maxSteps });
+    const triggerMsg = buildTriggerMessage({ trigger: { ...trigger, payload: redactValue(trigger.payload) }, now: clock.now(), tz, scorecard, summaries, maxSteps: cfg.limits.maxSteps });
     await persist(triggerMsg);
     const convo: ChatMessage[] = [system, ...history, triggerMsg];
     const tools = registry.toOpenAI();
@@ -209,13 +220,14 @@ export async function runAgent(agentId: string, trigger: Trigger, deps: RunDeps)
           step,
           toolCallId: call.id,
           name: call.function.name,
-          input: exec.parsedInput ?? null,
-          output: exec.output ?? null,
+          input: redactValue(exec.parsedInput ?? null),
+          output: redactValue(exec.output ?? null),
           isError: exec.isError,
           durationMs: exec.durationMs,
           createdAt: clock.now(),
         });
-        const content = truncate(typeof exec.output === "string" ? exec.output : JSON.stringify(exec.output), TOOL_RESULT_MAX_CHARS);
+        const raw = typeof exec.output === "string" ? exec.output : JSON.stringify(exec.output);
+        const content = truncate(redactSecrets(raw), TOOL_RESULT_MAX_CHARS);
         const toolMsg: ChatMessage = { role: "tool", tool_call_id: call.id, content };
         convo.push(toolMsg);
         await persist(toolMsg);

@@ -42,16 +42,19 @@ export class ToolRegistry {
     try {
       args = rawArgs.trim() ? JSON.parse(rawArgs) : {};
     } catch {
-      return done({ error: `Arguments are not valid JSON: ${rawArgs.slice(0, 200)}` }, true, rawArgs);
+      return done({ error: `Arguments are not valid JSON: ${rawArgs.slice(0, 200)}`, code: "invalid_json" }, true, rawArgs);
     }
     const tool = this.tools.get(name);
-    if (!tool) return done({ error: `Unknown tool "${name}". Available: ${this.names().join(", ")}` }, true, args);
+    if (!tool) return done({ error: `Unknown tool "${name}". Available: ${this.names().join(", ")}`, code: "unknown_tool" }, true, args);
 
     const parsed = tool.input.safeParse(args);
     if (!parsed.success) {
-      return done({ error: `Invalid arguments: ${z.prettifyError(parsed.error)}` }, true, args);
+      return done({ error: `Invalid arguments: ${z.prettifyError(parsed.error)}`, code: "invalid_arguments" }, true, args);
     }
     try {
+      if (tool.sideEffect && (await ctx.isKilled())) {
+        throw new ToolError("A kill switch is on. Actions with external effects are disabled.", "killed");
+      }
       const output = await tool.handler(parsed.data, ctx);
       return done(output ?? { ok: true }, false, parsed.data);
     } catch (err) {

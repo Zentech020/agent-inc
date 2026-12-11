@@ -11,7 +11,8 @@
     "db:generate": "drizzle-kit generate",
     "db:migrate": "tsx scripts/arena.ts migrate",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "replay": "tsx scripts/replay.ts"
   },
   "dependencies": {
     "@electric-sql/pglite": "^0.6.3",
@@ -19,12 +20,16 @@
     "commander": "^15.1.0",
     "dotenv": "^18.0.10",
     "drizzle-orm": "^0.45.4",
+    "fflate": "^0.8.4",
+    "marked": "^18.4.1",
     "openai": "^7.72.0",
+    "pdfkit": "^0.21.0",
     "ws": "^8.23.2",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",
+    "@types/pdfkit": "^0.17.7",
     "@types/ws": "^8.18.2",
     "drizzle-kit": "^0.31.11",
     "tsx": "^4.23.15",
