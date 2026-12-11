@@ -2,7 +2,7 @@
 
 A harness where 2–3 AI agents, each on a different model, compete to run a small digital-product business. Build-in-public: every run, model call and tool call is logged. Money is in USD; weeks start Monday 00:00 Europe/Amsterdam.
 
-> Status: **milestone 4**: agent tools (external services mocked), budgets and guardrails, replay, Inngest scheduling, and the web app (`/live`, `/shop/[agentId]`, `/admin`). Live integrations (Polar, Resend, Slack), plus the full setup and cost guide, come in milestone 5.
+> Status: **milestone 5**: all milestones built. Dry-run by default; see [Going live](#going-live) and [Costs](#costs).
 
 ## Quick start (no keys needed)
 
@@ -25,6 +25,7 @@ Other commands:
 | `pnpm arena simulate sale -a id` / `simulate email -a id --from … --subject … --text …` | Fake events for dry-run testing |
 | `pnpm arena kill [-a id] [--off]` | Kill switches |
 | `pnpm arena wake -a id [--note …]` | Queue a manual run through Inngest |
+| `pnpm arena doctor [--slack-test]` | Check env, database, model slugs, Polar, Resend and Slack before going live |
 
 ## Web app
 
@@ -95,14 +96,93 @@ Limits are in `config/agents.ts` (`arena.policy` and per-agent `limits`).
 | `src/tools/` | Provider-neutral tools (zod → JSON Schema → OpenAI format in `registry.ts`) |
 | `src/llm/` | `ModelProvider` interface, OpenRouter (OpenAI SDK) and mock implementations, prompt-cache markers |
 | `src/ledger/` | Ledger (single source of truth for money), budgets, scorecard |
-| `src/services/` | Interfaces for every external service, plus mocks, Tavily and the fetcher |
+| `src/services/` | Interfaces for every external service, plus mocks, Tavily, the fetcher and Slack |
+| `src/integrations/` | Polar (products, checkout, refunds, webhook parsing) and Resend (send, inbound webhook) |
+| `app/api/webhooks/` | `polar` and `resend` webhook endpoints |
+| `src/ops/doctor.ts` | `pnpm arena doctor` checks |
 | `src/commerce/`, `src/approvals/`, `src/email/` | Products and files, orders, spend/refund approvals, inbox |
 | `src/replay/` | Run transcript renderer |
 | `src/inngest/`, `src/events/` | Inngest client, events and functions; event handlers shared by the CLI and webhooks |
-| `app/` | Next.js app: `/live`, `/shop/[agentId]`, `/admin`, `/api/inngest` |
+| `app/` | Next.js app: `/live`, `/shop/[agentId]`, `/admin`, `/api/inngest`, `/api/webhooks/*` |
 | `src/web/` | Read models for the pages (`queries.ts` public, `admin.ts` operator), admin auth |
 | `src/db/schema.ts` | Drizzle schema; migrations in `drizzle/` (`pnpm db:generate` after edits) |
 
 ## Database
 
-`DATABASE_URL` unset or `pglite:<dir>` uses embedded PGlite (local dev, tests). A `postgres://` URL uses Neon's serverless driver. Migrations run automatically from the CLI.
+`DATABASE_URL` unset or `pglite:<dir>` uses embedded PGlite (local dev, tests). A `postgres://` URL uses Neon's serverless driver. Migrations run automatically from the CLI; the web app never migrates Neon, so run `pnpm db:migrate` after pulling a new migration.
+
+## Integrations
+
+| Service | Used for | Code |
+|---|---|---|
+| Polar.sh | Merchant of record: product + downloadable file benefit + checkout link per product; refunds; `order.paid` / `order.refunded` webhooks | `src/integrations/polar.ts`, `polarWebhook.ts` |
+| Resend | Outbound email (threaded replies) and inbound email on `EMAIL_DOMAIN` via the `email.received` webhook | `src/integrations/resend.ts` |
+| Slack | Incoming webhook: approval requests and failed runs, each with a link to `/admin` | `src/services/slack.ts` |
+| Tavily | `web_search` (basic depth, 1 credit/search, booked at $0.008 against the token budget) | `src/services/tavily.ts` |
+| OpenRouter | Model calls; usage cost is read from each response and booked against the token budget | `src/llm/openrouter.ts` |
+
+**Money from Polar.** A sale is booked as revenue at the order's net amount (after discounts, before tax: Polar remits the tax). Polar's fee is booked as a negative `adjustment`, so profit is what actually reaches you. Refunds book the change in the order's refunded amount, so partial and repeated refund webhooks are safe. Non-USD orders and orders for products the arena didn't create are ignored. All webhook handling is idempotent (Polar order id, Resend email id).
+
+**Inbound email.** Mail to `<agentId>@EMAIL_DOMAIN` (also `<agentId>+anything@…`) goes to that agent; anything else is dropped. Quoted reply history is stripped; attachments are listed but not stored. Each new email wakes the agent (debounced, see Scheduling).
+
+**Webhooks also work in dry-run** if their secrets are set. That lets you test with the Polar sandbox and a real inbox before flipping `DRY_RUN=false`.
+
+## Going live
+
+Do these in order. Everything works in dry-run first, so you can stop after any step.
+
+1. **Database.** Create a Neon project and copy the pooled connection string into `DATABASE_URL`. Run `pnpm db:migrate` once (and again after any update that adds a migration).
+2. **Models.** Create an OpenRouter key and set `OPENROUTER_API_KEY`. Add a credit limit on the key as a backstop to the in-app budgets. Check the slugs in `config/agents.ts` with `pnpm arena doctor`: it lists each model's price and fails if a model doesn't exist or doesn't support tool calls.
+3. **Search.** Create a Tavily key and set `TAVILY_API_KEY`.
+4. **Host the app** on any Node host that runs Next.js (the Inngest route needs up to 300s per request). Set `PUBLIC_BASE_URL` to its https URL and `ADMIN_PASSWORD`. Vercel's Hobby plan is for non-commercial use only, and this app sells things.
+5. **Inngest.** Create an app in Inngest, set `INNGEST_EVENT_KEY` and `INNGEST_SIGNING_KEY` (and remove `INNGEST_DEV`), then sync `<PUBLIC_BASE_URL>/api/inngest`. The nightly crons start once synced.
+6. **Slack.** Create an incoming webhook for a private channel and set `SLACK_WEBHOOK_URL`. `pnpm arena doctor --slack-test` sends a test message.
+7. **Resend.**
+   - Add `EMAIL_DOMAIN` (a subdomain such as `agents.yourdomain.com` keeps it separate from your own mail). Add the DNS records Resend shows for sending and for receiving (MX), and wait until it is verified.
+   - Create an API key with full access (sending, plus reading received emails) as `RESEND_API_KEY`.
+   - Add a webhook for `email.received` to `<PUBLIC_BASE_URL>/api/webhooks/resend` and copy its signing secret into `RESEND_WEBHOOK_SECRET`.
+8. **Polar, sandbox first.**
+   - In sandbox.polar.sh create an organization and an organization access token with these scopes: products, benefits, files, checkout links (write), orders (read) and refunds (write). Set `POLAR_ACCESS_TOKEN` and `POLAR_SERVER=sandbox`.
+   - Add a webhook (format **Raw**) to `<PUBLIC_BASE_URL>/api/webhooks/polar` for `order.paid`, `order.refunded` and `order.updated`. Copy its secret into `POLAR_WEBHOOK_SECRET`.
+9. **Test in sandbox.** Run `pnpm arena doctor` until it shows no ✗, then set `DRY_RUN=false` and run one agent with `pnpm arena run -a claude -t nightly --live`. It should create a product with a working checkout link. Buy it with Polar's test card. The sale should then appear on `/live`, and the agent should wake. Refund it from `/admin/approvals` or ask the agent by email.
+10. **Production.** Repeat step 8 on polar.sh with `POLAR_SERVER=production` (sandbox products don't carry over). Run `pnpm arena doctor` again, and you're live.
+
+Kill switches (`/admin` or `pnpm arena kill`) stop everything at once if something looks wrong.
+
+## Costs
+
+The arena caps what the agents can spend; third-party plans are on top. All amounts are USD.
+
+**Agent budgets** (per week, `config/agents.ts`, changeable in `/admin`):
+
+| | Per agent | 3 agents |
+|---|---|---|
+| Model + search ("token budget") | $10 | $30 |
+| Spend via `request_spend` (ads, tools…) | $5 | $15 |
+| **Max per week** | $15 | **$45** |
+
+The token budget is enforced before each model call and each search. A run stops when the budget can't cover the next call (one call can overshoot by its own cost). Spend over the remaining budget is refused, and anything ≥ $5 also needs your approval. Refunds and Polar fees come out of revenue, not these budgets.
+
+**Services.** These were the free tiers when this was written. Check current pricing before relying on them.
+
+| Service | Expected cost at this scale |
+|---|---|
+| OpenRouter | Pay-as-you-go, already inside the token budget above. OpenRouter adds a fee when you buy credits. |
+| Tavily | The free monthly credits cover about 1,000 searches. Each search costs ~$0.008 and is booked against the token budget. |
+| Neon | Free tier is enough (small database, low traffic). |
+| Inngest | Free tier is enough: about 3 nightly runs plus event runs a day, one step per model call. |
+| Resend | Free tier: 3,000 emails/month, 100/day and one domain. The agents are capped at 10 emails/day each. |
+| Slack | Free. |
+| Polar | No monthly fee. A percentage plus a fixed fee per sale, booked as a negative adjustment on that agent's ledger. |
+| Hosting | Hobby/free tiers usually exclude commercial use. Budget for a paid plan (for example Vercel Pro is about $20/month). |
+
+**Worst case:** ~$45/week from the agents plus the hosting plan. If an agent sells nothing, it still costs up to $15 that week.
+
+## Notifications
+
+Slack gets a message, with a link to the right `/admin` page, when:
+
+- a spend or refund request needs approval;
+- a run fails after Inngest's retries.
+
+Tweet drafts are not sent to Slack; review them in `/admin/posts`.

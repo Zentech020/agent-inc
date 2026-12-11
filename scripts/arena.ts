@@ -13,6 +13,7 @@ import { MemoryPublisher, type EventPublisher } from "../src/events/publisher";
 import { InngestPublisher } from "../src/inngest/client";
 import { formatUsd } from "../src/lib/money";
 import { renderTranscript } from "../src/replay/transcript";
+import { runDoctor } from "../src/ops/doctor";
 import { createServices } from "../src/services";
 import { getScorecard } from "../src/ledger/scorecard";
 import { demoProvider } from "../src/llm/demoScript";
@@ -63,10 +64,27 @@ program
     }
     const trigger: Trigger = { type: opts.trigger, payload: JSON.parse(opts.payload) };
     await withDb(async ({ db }) => {
-      const r = await runAgent(cfg.id, trigger, { db, provider, dryRun, logger: consoleLogger });
+      const services = createServices({ dryRun, publicBaseUrl: arena.publicBaseUrl, scheduler: new PublisherScheduler(cliPublisher()) });
+      const r = await runAgent(cfg.id, trigger, { db, provider, dryRun, services, logger: consoleLogger });
       process.exitCode = r.status === "failed" ? 1 : 0;
     });
   });
+
+program
+  .command("doctor")
+  .description("Check keys, connectivity and model slugs (read-only)")
+  .option("--slack-test", "also send a test message to Slack")
+  .action((opts: { slackTest?: boolean }) =>
+    withDb(async ({ db }) => {
+      const checks = await runDoctor({ env: process.env, db, agents: agentConfigs, publicBaseUrl: arena.publicBaseUrl, slackTest: opts.slackTest });
+      const icon = { ok: "✓", warn: "!", fail: "✗", skip: "-" } as const;
+      const width = Math.max(...checks.map((c) => c.name.length));
+      for (const c of checks) console.log(`${icon[c.status]} ${c.name.padEnd(width)}  ${c.detail}`);
+      const failed = checks.filter((c) => c.status === "fail").length;
+      console.log(failed ? `\n${failed} check(s) failed.` : "\nAll required checks passed.");
+      process.exitCode = failed ? 1 : 0;
+    }),
+  );
 
 program
   .command("scorecard")

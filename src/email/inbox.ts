@@ -15,20 +15,27 @@ export function normalizeAddress(raw: string): string {
   return (m?.[1] ?? raw).trim().toLowerCase();
 }
 
-/** Store an inbound email (from the inbound webhook, or a simulation). */
+/**
+ * Store an inbound email. With `providerId` it is idempotent (webhook retries): `isNew` is false
+ * and the existing row is returned when that email was already stored.
+ */
 export async function recordInbound(
   db: DB,
-  e: { agentId: string; from: string; to: string; subject: string; text: string; messageId?: string; inReplyTo?: string; receivedAt?: Date },
+  e: { agentId: string; from: string; to: string; subject: string; text: string; messageId?: string; inReplyTo?: string; receivedAt?: Date; providerId?: string },
 ) {
-  const [row] = await db
+  const inserted = await db
     .insert(schema.emails)
     .values({
       agentId: e.agentId, direction: "in", fromAddr: normalizeAddress(e.from), toAddr: normalizeAddress(e.to),
       subject: e.subject.slice(0, 500), text: e.text.slice(0, 50_000), messageId: e.messageId, inReplyTo: e.inReplyTo,
-      status: "received", createdAt: e.receivedAt ?? new Date(),
+      providerId: e.providerId, status: "received", createdAt: e.receivedAt ?? new Date(),
     })
+    .onConflictDoNothing()
     .returning();
-  return row!;
+  if (inserted[0]) return { ...inserted[0], isNew: true };
+  const [existing] = await db.select().from(schema.emails)
+    .where(and(eq(schema.emails.direction, "in"), eq(schema.emails.providerId, e.providerId!)));
+  return { ...existing!, isNew: false };
 }
 
 export async function unreadCount(db: DB, agentId: string): Promise<number> {
@@ -102,7 +109,8 @@ export async function sendEmail(
       .insert(schema.emails)
       .values({
         agentId: ctx.agentId, direction: "out", fromAddr: agentAddress(ctx.agentId, ctx.services.emailDomain), toAddr: to,
-        subject: input.subject, text, messageId: res.messageId, inReplyTo, status: ctx.services.dryRun ? "mocked" : "sent", createdAt: ctx.now,
+        subject: input.subject, text, messageId: res.messageId, inReplyTo, providerId: res.providerId,
+        status: ctx.services.dryRun ? "mocked" : "sent", createdAt: ctx.now,
       })
       .returning({ id: schema.emails.id });
     return { ok: true, id: row!.id, to, dryRun: ctx.services.dryRun };

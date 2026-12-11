@@ -17,7 +17,7 @@ export async function handleInboundEmail(
   e: Parameters<typeof recordInbound>[1],
 ) {
   const row = await recordInbound(db, e);
-  await pub.businessEvent(e.agentId, "email", { emailId: row.id, from: row.fromAddr, subject: row.subject });
+  if (row.isNew) await pub.businessEvent(e.agentId, "email", { emailId: row.id, from: row.fromAddr, subject: row.subject });
   return row;
 }
 

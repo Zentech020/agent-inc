@@ -288,11 +288,13 @@ export const emails = pgTable(
     text: text("text").notNull(),
     messageId: text("message_id"),
     inReplyTo: text("in_reply_to"),
+    /** Email provider's id (Resend), unique per direction: inbound webhook retries are ignored. */
+    providerId: text("provider_id"),
     status: text("status").$type<EmailStatus>().notNull(),
     readAt: ts("read_at"),
     createdAt: ts("created_at").notNull().defaultNow(),
   },
-  (t) => [index("emails_agent_idx").on(t.agentId, t.createdAt)],
+  (t) => [index("emails_agent_idx").on(t.agentId, t.createdAt), uniqueIndex("emails_direction_provider_uq").on(t.direction, t.providerId)],
 );
 
 export const postDrafts = pgTable(

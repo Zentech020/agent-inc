@@ -46,6 +46,11 @@ export const agentRun = inngest.createFunction(
         await releaseAgentLock(rt.db, agentId, owner);
         return running?.id ?? null;
       });
+      await step.run("notify", async () => {
+        const rt = await getRuntime();
+        const where = runId ? `${rt.services.publicBaseUrl}/admin/runs/${runId}` : `${rt.services.publicBaseUrl}/admin`;
+        await rt.services.notifier.notify({ text: `Run failed for ${agentId}: ${error.message.slice(0, 300)}`, url: where }).catch(() => undefined);
+      });
       await step.sendEvent("run-finished", runFinished.create({ agentId, runId, status: "failed" }));
     },
   },
