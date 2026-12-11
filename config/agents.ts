@@ -22,6 +22,10 @@ export const arena = {
     reminderMinLeadMinutes: 30,
     reminderMaxDays: 30,
     maxPendingReminders: 10,
+    /** Emails, sales and refunds wake the agent after this quiet period, so bursts become one run. */
+    eventWakeDebounceMinutes: 5,
+    /** Max event-triggered runs per agent per 24h. Beyond that, events wait for the nightly run. */
+    maxEventRunsPerDay: 12,
     /** product limits. */
     productMinPriceUsd: 1,
     productMaxPriceUsd: 500,

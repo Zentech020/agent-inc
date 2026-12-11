@@ -6,10 +6,11 @@ import { runAgent } from "../src/agent/loop";
 import { ensureAgent, setAgentKill, setGlobalKill } from "../src/agent/state";
 import type { Trigger, TriggerType } from "../src/agent/trigger";
 import { desc, eq } from "drizzle-orm";
-import { decideApproval } from "../src/approvals/approvals";
-import { recordSale } from "../src/commerce/orders";
 import { createDb, schema, type DbHandle } from "../src/db/client";
-import { agentAddress, recordInbound } from "../src/email/inbox";
+import { agentAddress } from "../src/email/inbox";
+import { decideAndWake, handleInboundEmail, handleOrderPaid, PublisherScheduler, triggerManualRun } from "../src/events/handlers";
+import { MemoryPublisher, type EventPublisher } from "../src/events/publisher";
+import { InngestPublisher } from "../src/inngest/client";
 import { formatUsd } from "../src/lib/money";
 import { renderTranscript } from "../src/replay/transcript";
 import { createServices } from "../src/services";
@@ -19,6 +20,13 @@ import { OpenRouterProvider } from "../src/llm/openrouter";
 import type { ModelProvider } from "../src/llm/types";
 
 const program = new Command().name("arena").description("agent-arena CLI");
+
+/** Publish to Inngest when it's configured (dev server or event key); otherwise only record locally. */
+function cliPublisher(): EventPublisher {
+  if (process.env.INNGEST_DEV || process.env.INNGEST_EVENT_KEY) return new InngestPublisher();
+  console.warn("(Inngest not configured: set INNGEST_DEV=1 or INNGEST_EVENT_KEY to wake agents. Event not sent.)");
+  return new MemoryPublisher();
+}
 
 async function withDb<T>(fn: (h: DbHandle) => Promise<T>): Promise<T> {
   const h = await createDb();
@@ -131,11 +139,23 @@ program
   .option("--note <text>")
   .action((id: string, opts: { reject?: boolean; note?: string }) =>
     withDb(async ({ db }) => {
-      const services = createServices({ dryRun: process.env.DRY_RUN !== "false", publicBaseUrl: arena.publicBaseUrl });
-      const a = await decideApproval(db, services, id, { approve: !opts.reject, note: opts.note });
+      const pub = cliPublisher();
+      const services = createServices({ dryRun: process.env.DRY_RUN !== "false", publicBaseUrl: arena.publicBaseUrl, scheduler: new PublisherScheduler(pub) });
+      const a = await decideAndWake(db, services, pub, id, { approve: !opts.reject, note: opts.note });
       console.log(`${a.id} → ${a.status}${a.result ? ` ${JSON.stringify(a.result)}` : ""}`);
     }),
   );
+
+program
+  .command("wake")
+  .description("Trigger a run now through Inngest (like the admin button)")
+  .requiredOption("-a, --agent <id>")
+  .option("--note <text>", "note for the agent")
+  .action(async (opts: { agent: string; note?: string }) => {
+    getAgentConfig(opts.agent);
+    await triggerManualRun(cliPublisher(), opts.agent, opts.note);
+    console.log(`Wake event sent for ${opts.agent}`);
+  });
 
 const simulate = program.command("simulate").description("Insert test events (dry-run testing)");
 
@@ -150,7 +170,7 @@ simulate
         ? await db.select().from(schema.products).where(eq(schema.products.id, opts.product))
         : await db.select().from(schema.products).where(eq(schema.products.agentId, opts.agent)).orderBy(desc(schema.products.createdAt)).limit(1);
       if (!p) throw new Error("No product found");
-      const r = await recordSale(db, {
+      const r = await handleOrderPaid(db, cliPublisher(), {
         agentId: opts.agent, provider: "simulated", providerOrderId: `sim_${Date.now()}`, productId: p.id,
         customerEmail: opts.email, amountMicros: p.priceMicros,
       });
@@ -167,7 +187,7 @@ simulate
   .action((opts: { agent: string; from: string; subject: string; text: string }) =>
     withDb(async ({ db }) => {
       await ensureAgent(db, getAgentConfig(opts.agent));
-      const e = await recordInbound(db, {
+      const e = await handleInboundEmail(db, cliPublisher(), {
         agentId: opts.agent, from: opts.from, to: agentAddress(opts.agent, process.env.EMAIL_DOMAIN ?? "agents.example.com"),
         subject: opts.subject, text: opts.text, messageId: `<sim-${Date.now()}@local>`,
       });

@@ -10,6 +10,8 @@ const policySchema = z.object({
   reminderMinLeadMinutes: z.number().min(0),
   reminderMaxDays: z.number().positive(),
   maxPendingReminders: z.number().int().min(0),
+  eventWakeDebounceMinutes: z.number().int().min(1),
+  maxEventRunsPerDay: z.number().int().min(1),
   productMinPriceUsd: z.number().min(0.5),
   productMaxPriceUsd: z.number().positive(),
   maxActiveProducts: z.number().int().positive(),

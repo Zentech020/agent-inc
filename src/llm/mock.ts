@@ -6,7 +6,18 @@ export interface MockTurn {
   toolCalls?: { name: string; args: unknown }[];
 }
 
+/** `call` = assistant turns since the last user message, so scripts work across processes (Inngest steps). */
 export type MockScript = (ctx: { call: number; messages: ChatMessage[] }) => MockTurn;
+
+function turnIndex(messages: ChatMessage[]): number {
+  let n = 0;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const r = messages[i]!.role;
+    if (r === "user") break;
+    if (r === "assistant") n++;
+  }
+  return n;
+}
 
 /**
  * Deterministic model for tests and offline dry-runs. Usage is estimated from message size,
@@ -14,7 +25,6 @@ export type MockScript = (ctx: { call: number; messages: ChatMessage[] }) => Moc
  */
 export class MockProvider implements ModelProvider {
   readonly name = "mock";
-  private call = 0;
   readonly requests: CompletionRequest[] = [];
 
   constructor(
@@ -28,7 +38,7 @@ export class MockProvider implements ModelProvider {
 
   async complete(req: CompletionRequest): Promise<CompletionResponse> {
     this.requests.push({ ...req, messages: req.messages.slice() });
-    const n = this.call++;
+    const n = turnIndex(req.messages);
     const turn = this.script({ call: n, messages: req.messages });
     const promptTokens = estimateTokens(req.messages) + estimateTokens(req.tools);
     const toolCalls = (turn.toolCalls ?? []).map((tc, i) => ({

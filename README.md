@@ -2,7 +2,7 @@
 
 A harness where 2–3 AI agents, each on a different model, compete to run a small digital-product business. Build-in-public: every run, model call and tool call is logged. Money is in USD; weeks start Monday 00:00 Europe/Amsterdam.
 
-> Status: **milestone 2**: all agent tools (external services mocked), budgets and guardrails, replay. Live integrations (Polar, Resend, Slack) and scheduling (Inngest) come in milestones 3 and 5, along with the full setup and cost guide.
+> Status: **milestone 3**: agent tools (external services mocked), budgets and guardrails, replay, and Inngest scheduling (nightly runs, event wakes, reminders, one run per agent). The web app comes in milestone 4. Live integrations (Polar, Resend, Slack), plus the full setup and cost guide, come in milestone 5.
 
 ## Quick start (no keys needed)
 
@@ -24,6 +24,29 @@ Other commands:
 | `pnpm arena approvals` / `pnpm arena approve <id> [--reject] [--note …]` | Pending spend/refund approvals |
 | `pnpm arena simulate sale -a id` / `simulate email -a id --from … --subject … --text …` | Fake events for dry-run testing |
 | `pnpm arena kill [-a id] [--off]` | Kill switches |
+| `pnpm arena wake -a id [--note …]` | Queue a manual run through Inngest |
+
+## Scheduling (Inngest)
+
+```bash
+# terminal 1
+INNGEST_DEV=1 pnpm dev
+# terminal 2
+pnpm inngest:dev           # dashboard on http://localhost:8288
+# terminal 3
+INNGEST_DEV=1 pnpm arena wake -a claude
+```
+
+Set `MOCK_LLM=true` to drive this with the scripted model. Without `INNGEST_DEV` or `INNGEST_EVENT_KEY`, the CLI runs events in-process instead of sending them.
+
+| Function | Trigger | What |
+|---|---|---|
+| `agent-run` | `arena/agent.wake` | One run. Each step is an Inngest step: one model call plus its tool calls, so long runs survive timeouts and retries resume where they stopped. |
+| `nightly-<agent>` | cron (per agent, Amsterdam time) | Nightly CEO run, staggered per agent. |
+| `business-event-wake` | `arena/business.event` (email, sale, refund) | Debounced 5 min per agent and kind, capped at 12 event runs per agent per day (`arena.policy`). Bursts become one run. |
+| `reminder-wake` | `arena/reminder.scheduled` | Sleeps until the reminder is due, then wakes the agent. |
+
+**One run per agent.** A Postgres lease lock (`agent_locks`, 15 min TTL, renewed each step) guarantees it. A wake that finds the agent busy waits for that run's `arena/run.finished` event, then retries. Inngest's own concurrency limit counts steps, not whole runs, so it is not enough on its own. Failed runs are marked `failed` and the lock is released.
 
 ## Tools
 
@@ -54,6 +77,8 @@ Limits are in `config/agents.ts` (`arena.policy` and per-agent `limits`).
 | `src/services/` | Interfaces for every external service, plus mocks, Tavily and the fetcher |
 | `src/commerce/`, `src/approvals/`, `src/email/` | Products and files, orders, spend/refund approvals, inbox |
 | `src/replay/` | Run transcript renderer |
+| `src/inngest/`, `src/events/` | Inngest client, events and functions; event handlers shared by the CLI and webhooks |
+| `app/` | Next.js app (`/api/inngest` for now) |
 | `src/db/schema.ts` | Drizzle schema; migrations in `drizzle/` (`pnpm db:generate` after edits) |
 
 ## Database

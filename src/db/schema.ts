@@ -42,6 +42,10 @@ export const runs = pgTable(
     completionTokens: integer("completion_tokens").notNull().default(0),
     costMicros: micros("cost_micros").notNull().default(0),
     error: text("error"),
+    /** System message + history window, frozen at run start so every step sends the same cacheable prefix. */
+    prefix: jsonb("prefix"),
+    /** Set by end_run: the run finishes after the current tool batch. */
+    endRequested: boolean("end_requested").notNull().default(false),
     startedAt: ts("started_at").notNull().defaultNow(),
     endedAt: ts("ended_at"),
   },
@@ -323,3 +327,10 @@ export const sideEffects = pgTable(
   },
   (t) => [index("side_effects_agent_idx").on(t.agentId, t.createdAt)],
 );
+
+/** One active run per agent. A lease: expires if its holder dies, renewed on every step. */
+export const agentLocks = pgTable("agent_locks", {
+  agentId: text("agent_id").primaryKey(),
+  owner: text("owner").notNull(),
+  expiresAt: ts("expires_at").notNull(),
+});
