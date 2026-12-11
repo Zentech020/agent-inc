@@ -2,7 +2,9 @@ import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { and, eq } from "drizzle-orm";
+import { getAgentConfig } from "../config";
 import type { AgentConfig } from "../config/schema";
+import { microsToUsd, usdToMicros } from "../lib/money";
 import { schema, type DB } from "../db/client";
 
 export const MEMORY_FILES = ["POLICY.md", "rules-learned.md", "notes.md"] as const;
@@ -22,6 +24,29 @@ export async function ensureAgent(db: DB, cfg: AgentConfig): Promise<void> {
     const seed = await readFile(path.join(PROMPTS_DIR, "memory-seed", name), "utf8").catch(() => "");
     await db.insert(schema.memoryFiles).values({ agentId: cfg.id, name, content: seed }).onConflictDoNothing();
   }
+}
+
+/** Config from config/agents.ts with the weekly budgets set in /admin applied. */
+export async function resolveAgentConfig(db: DB, agentId: string, base: AgentConfig = getAgentConfig(agentId)): Promise<AgentConfig> {
+  const [row] = await db
+    .select({ token: schema.agents.tokenBudgetMicros, spend: schema.agents.spendBudgetMicros })
+    .from(schema.agents)
+    .where(eq(schema.agents.id, agentId));
+  return {
+    ...base,
+    weeklyTokenBudgetUsd: row?.token != null ? microsToUsd(row.token) : base.weeklyTokenBudgetUsd,
+    weeklySpendBudgetUsd: row?.spend != null ? microsToUsd(row.spend) : base.weeklySpendBudgetUsd,
+  };
+}
+
+/** Set (or with null, reset to config) an agent's weekly budgets. */
+export async function setBudgetOverride(
+  db: DB, agentId: string, b: { tokenUsd?: number | null; spendUsd?: number | null },
+): Promise<void> {
+  const set: Partial<typeof schema.agents.$inferInsert> = {};
+  if (b.tokenUsd !== undefined) set.tokenBudgetMicros = b.tokenUsd === null ? null : usdToMicros(b.tokenUsd);
+  if (b.spendUsd !== undefined) set.spendBudgetMicros = b.spendUsd === null ? null : usdToMicros(b.spendUsd);
+  if (Object.keys(set).length) await db.update(schema.agents).set(set).where(eq(schema.agents.id, agentId));
 }
 
 export const GLOBAL_KILL_KEY = "global_kill";

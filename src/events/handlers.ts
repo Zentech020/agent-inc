@@ -43,14 +43,23 @@ export async function handleOrderRefunded(
   return delta;
 }
 
-/** The operator decides an approval: execute it, then wake the agent with the outcome. */
+/**
+ * The operator decides an approval: execute it, then wake the agent with the outcome.
+ * The decision stands even if the wake can't be sent; `wakeError` says so (the agent still sees
+ * the outcome on its scorecard at its next run).
+ */
 export async function decideAndWake(
   db: DB, services: Services, pub: EventPublisher,
   approvalId: string, decision: { approve: boolean; note?: string },
 ) {
   const a = await decideApproval(db, services, approvalId, decision);
-  await pub.wake(a.agentId, { type: "approval", payload: publicApproval(a) });
-  return a;
+  let wakeError: string | undefined;
+  try {
+    await pub.wake(a.agentId, { type: "approval", payload: publicApproval(a) });
+  } catch (e) {
+    wakeError = e instanceof Error ? e.message : String(e);
+  }
+  return { ...a, wakeError };
 }
 
 export async function triggerManualRun(pub: EventPublisher, agentId: string, note?: string) {

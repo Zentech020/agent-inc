@@ -13,6 +13,9 @@ export const agents = pgTable("agents", {
   id: text("id").primaryKey(),
   displayName: text("display_name").notNull(),
   killed: boolean("killed").notNull().default(false),
+  /** Weekly budgets set in /admin; null = use config/agents.ts. */
+  tokenBudgetMicros: micros("token_budget_micros"),
+  spendBudgetMicros: micros("spend_budget_micros"),
   createdAt: ts("created_at").notNull().defaultNow(),
 });
 

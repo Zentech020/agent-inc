@@ -18,7 +18,7 @@ import type { ToolContext } from "../tools/types";
 import { buildHistoryWindow, buildSystemMessage, buildTriggerMessage, recentRunSummaries } from "./context";
 import { acquireAgentLock, releaseAgentLock, renewAgentLock } from "./lock";
 import { silentLogger, type RunLogger } from "./logger";
-import { ensureAgent, killState } from "./state";
+import { ensureAgent, killState, resolveAgentConfig } from "./state";
 import type { Trigger } from "./trigger";
 
 /** Max characters of a single tool result sent back to the model (full output is stored). */
@@ -55,8 +55,8 @@ export type StepOutcome =
 
 type Run = typeof schema.runs.$inferSelect;
 
-function resolve(agentId: string, deps: RunDeps) {
-  const cfg = deps.config ?? getAgentConfig(agentId);
+async function resolve(agentId: string, deps: RunDeps) {
+  const cfg = deps.config ?? (await resolveAgentConfig(deps.db, agentId, getAgentConfig(agentId)));
   const publicBaseUrl = deps.publicBaseUrl ?? arenaConfig.publicBaseUrl;
   return {
     cfg,
@@ -79,7 +79,7 @@ export async function startRun(
   trigger: Trigger,
   deps: RunDeps,
 ): Promise<{ runId: string; skipped?: RunResult }> {
-  const { cfg, clock, log, tz, shopUrl } = resolve(agentId, deps);
+  const { cfg, clock, log, tz, shopUrl } = await resolve(agentId, deps);
   const { db } = deps;
   await ensureAgent(db, cfg);
 
@@ -146,7 +146,7 @@ export async function runStep(runId: string, deps: RunDeps): Promise<StepOutcome
   const { db, provider } = deps;
   let run = await loadRun(db, runId);
   if (run.status !== "running") throw new Error(`Run ${runId} is ${run.status}`);
-  const { cfg, clock, log, registry, tz, shopUrl, services, policy } = resolve(run.agentId, deps);
+  const { cfg, clock, log, registry, tz, shopUrl, services, policy } = await resolve(run.agentId, deps);
 
   const rows = await db
     .select({ message: schema.messages.message })

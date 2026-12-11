@@ -22,6 +22,13 @@
       "when": 1797022339217,
       "tag": "0002_milestone3",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1797023525844,
+      "tag": "0003_milestone4",
+      "breakpoints": true
     }
   ]
 }

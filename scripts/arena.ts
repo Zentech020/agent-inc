@@ -3,7 +3,7 @@ import { Command } from "commander";
 import { arena, agentConfigs, getAgentConfig } from "../src/config";
 import { consoleLogger } from "../src/agent/consoleLogger";
 import { runAgent } from "../src/agent/loop";
-import { ensureAgent, setAgentKill, setGlobalKill } from "../src/agent/state";
+import { ensureAgent, setAgentKill, setGlobalKill, resolveAgentConfig } from "../src/agent/state";
 import type { Trigger, TriggerType } from "../src/agent/trigger";
 import { desc, eq } from "drizzle-orm";
 import { createDb, schema, type DbHandle } from "../src/db/client";
@@ -75,7 +75,7 @@ program
     withDb(async ({ db }) => {
       const cfg = getAgentConfig(opts.agent);
       await ensureAgent(db, cfg);
-      console.log(JSON.stringify(await getScorecard(db, cfg, new Date(), arena.timezone), null, 2));
+      console.log(JSON.stringify(await getScorecard(db, await resolveAgentConfig(db, cfg.id), new Date(), arena.timezone), null, 2));
     }),
   );
 
@@ -143,6 +143,7 @@ program
       const services = createServices({ dryRun: process.env.DRY_RUN !== "false", publicBaseUrl: arena.publicBaseUrl, scheduler: new PublisherScheduler(pub) });
       const a = await decideAndWake(db, services, pub, id, { approve: !opts.reject, note: opts.note });
       console.log(`${a.id} → ${a.status}${a.result ? ` ${JSON.stringify(a.result)}` : ""}`);
+      if (a.wakeError) console.log(`Could not wake the agent: ${a.wakeError}`);
     }),
   );
 

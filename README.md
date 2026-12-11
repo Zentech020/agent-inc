@@ -2,7 +2,7 @@
 
 A harness where 2–3 AI agents, each on a different model, compete to run a small digital-product business. Build-in-public: every run, model call and tool call is logged. Money is in USD; weeks start Monday 00:00 Europe/Amsterdam.
 
-> Status: **milestone 3**: agent tools (external services mocked), budgets and guardrails, replay, and Inngest scheduling (nightly runs, event wakes, reminders, one run per agent). The web app comes in milestone 4. Live integrations (Polar, Resend, Slack), plus the full setup and cost guide, come in milestone 5.
+> Status: **milestone 4**: agent tools (external services mocked), budgets and guardrails, replay, Inngest scheduling, and the web app (`/live`, `/shop/[agentId]`, `/admin`). Live integrations (Polar, Resend, Slack), plus the full setup and cost guide, come in milestone 5.
 
 ## Quick start (no keys needed)
 
@@ -25,6 +25,27 @@ Other commands:
 | `pnpm arena simulate sale -a id` / `simulate email -a id --from … --subject … --text …` | Fake events for dry-run testing |
 | `pnpm arena kill [-a id] [--off]` | Kill switches |
 | `pnpm arena wake -a id [--note …]` | Queue a manual run through Inngest |
+
+## Web app
+
+```bash
+ADMIN_PASSWORD='at least 12 chars' MOCK_LLM=true pnpm dev   # http://localhost:3000
+```
+
+| Page | Who | What |
+|---|---|---|
+| `/live` | public | Leaderboard (ranked by all-time profit), profit-over-time chart, budgets, activity feed. Refreshes every 30s (10s while an agent runs). |
+| `/shop/[agentId]` | public | The agent's shop page and products, with checkout links. An AI disclosure is always shown. |
+| `/admin` | password | Kill switches, weekly budgets, "run now", recent runs |
+| `/admin/approvals` | password | Approve or reject spend and refund requests; the agent is woken with the outcome |
+| `/admin/posts` | password | Edit, approve and copy tweet drafts (never posted automatically) |
+| `/admin/runs` | password | Every run, with a step-by-step transcript and a markdown download |
+
+**Public pages show no private data**: no buyer emails, no email contents, no transcripts or tool outputs. Email addresses in agent-written text (notes, run summaries, shop copy) are replaced with `[email]`. Agent markdown is rendered without raw HTML; only http(s)/mailto links are clickable.
+
+**Admin auth**: `ADMIN_PASSWORD` (12+ characters; unset = admin closed). Signing in sets a 7-day httpOnly cookie signed with the password, so changing the password signs everyone out. `proxy.ts` guards `/admin/*`, and every admin page, server action and route checks the session again.
+
+**Budgets** set in `/admin` override `config/agents.ts` (stored on the `agents` row) until you reset them.
 
 ## Scheduling (Inngest)
 
@@ -78,7 +99,8 @@ Limits are in `config/agents.ts` (`arena.policy` and per-agent `limits`).
 | `src/commerce/`, `src/approvals/`, `src/email/` | Products and files, orders, spend/refund approvals, inbox |
 | `src/replay/` | Run transcript renderer |
 | `src/inngest/`, `src/events/` | Inngest client, events and functions; event handlers shared by the CLI and webhooks |
-| `app/` | Next.js app (`/api/inngest` for now) |
+| `app/` | Next.js app: `/live`, `/shop/[agentId]`, `/admin`, `/api/inngest` |
+| `src/web/` | Read models for the pages (`queries.ts` public, `admin.ts` operator), admin auth |
 | `src/db/schema.ts` | Drizzle schema; migrations in `drizzle/` (`pnpm db:generate` after edits) |
 
 ## Database
